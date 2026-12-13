@@ -1,0 +1,30 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+namespace Catower {
+public sealed partial class BattleModel {
+ public Vector3 LastTowerLostPosition {get;private set;}
+ public int UpgradeCost(TowerState t)=>t==null||t.level>=3?0:Mathf.CeilToInt(BuildingCost(t.kind)*(t.level==1?.85f:1.4f));
+ public bool CanUpgradeTower(int slot,UpgradePath path){var t=Tower(slot);return TowerExpansionActive&&CanAct&&t!=null&&t.body!=null&&t.body.Alive&&t.level<3&&(path==UpgradePath.A||path==UpgradePath.B)&&(t.path==UpgradePath.None||t.path==path)&&Coins>=UpgradeCost(t);}
+ public bool UpgradeTower(int slot,UpgradePath path){if(!CanUpgradeTower(slot,path))return false;var t=Tower(slot);int price=UpgradeCost(t);float missing=t.body.health.Maximum-t.body.health.Current;t.level++;t.path=path;t.invested+=price;Coins-=price;Stats.spent+=price;Stats.towerUpgrades++;var p=TowerProfile(t);t.body.health=new Health(p.health);t.body.health.Damage(missing);Signal?.Invoke("tower_upgrade");return true;}
+ public int RepairCost(TowerState t)=>t==null?0:Mathf.CeilToInt(t.invested*.15f);
+ public bool CanRepairTower(int slot){var t=Tower(slot);return TowerExpansionActive&&CanAct&&t?.body!=null&&t.body.Alive&&t.body.health.Current<t.body.health.Maximum-.01f&&Coins>=RepairCost(t);}
+ public bool RepairTower(int slot){if(!CanRepairTower(slot))return false;var t=Tower(slot);int cost=RepairCost(t);Coins-=cost;Stats.spent+=cost;t.body.health.Heal(t.body.health.Maximum*.4f);Stats.towerRepairs++;Signal?.Invoke("tower_repair");return true;}
+ void DestroyPlayerTower(Fighter body){var t=towers.Find(x=>x.body==body);if(t==null)return;LastTowerLostPosition=body.position;towers.Remove(t);Stats.towersLost++;Signal?.Invoke("tower_lost");}
+ void RemovePlayerTowerBody(TowerState t){if(t.body!=null){t.body.health.Damage(float.MaxValue);units.Remove(t.body);foreach(var u in units)if(u.target==t.body){u.target=u.pendingTarget=null;u.windup=0;}}}
+ float EffectiveArmor(Fighter target){if(!target.ally)return 0;var t=target.structure?towers.Find(x=>x.body==target):null;float armor=t==null?0:TowerProfile(t).armor;return Mathf.Clamp(armor+target.guard,0,.65f);}
+ void TickTowerAuras(){foreach(var u in units){u.haste=u.guard=0;if(Clock>=u.shieldUntil)u.shield=0;}foreach(var t in towers){t.haste=t.guard=0;}
+ foreach(var t in towers){var p=TowerProfile(t);if(p.haste<=0&&p.guard<=0)continue;foreach(var u in units)if(u.ally&&u.Alive&&HorizontalDistance(slots[t.slot],u.position)<=p.range){u.haste=Mathf.Max(u.haste,p.haste);u.guard=Mathf.Max(u.guard,p.guard);}foreach(var other in towers)if(other!=t&&HorizontalDistance(slots[t.slot],slots[other.slot])<=p.range)other.haste=Mathf.Max(other.haste,p.haste);}}
+ void SupportPulse(TowerState tower,TowerProfile p){float restored=0;foreach(var u in units)if(u.ally&&u.Alive&&HorizontalDistance(slots[tower.slot],u.position)<=p.range){if(p.heal>0){float h=u.health.Heal(p.heal);restored+=h;if(h>0)u.healSerial++;}if(p.shield>0){u.shield=Mathf.Max(u.shield,p.shield);u.shieldUntil=Clock+Mathf.Max(3.5f,p.interval+.5f);}}Stats.supportHealing+=restored;TowerImpact?.Invoke(new TowerShot{slot=tower.slot,kind=tower.kind,end=slots[tower.slot],radius=p.range,profile=p});}
+ void TickTowerStatuses(float dt){foreach(var u in units){if(!u.Alive||u.ally)continue;float burn=Mathf.Min(dt,Mathf.Max(0,u.burnUntil-Clock+dt))*u.burnDps;float poison=Mathf.Min(dt,Mathf.Max(0,u.poisonUntil-Clock+dt))*u.poisonDps;if(burn+poison>0)Hurt(null,u,burn+poison,DamageKind.Magic);}}
+ void Affect(Fighter u,TowerShot shot){if(!u.Alive||u.ally!=shot.hostile)return;var p=shot.profile??new TowerProfile();float hit=shot.damage;if(!shot.hostile&&shot.kind==BuildingKind.MoonTower&&u.boss)hit*=1.5f;Hurt(null,u,hit,shot.kind==BuildingKind.BombTower?DamageKind.Bomb:shot.kind==BuildingKind.ArrowTower?DamageKind.Arrow:DamageKind.Magic);if(shot.hostile||!u.Alive)return;
+ if(p.burn>0){if(Clock>=u.burnUntil)u.burnDps=0;u.burnDps=Mathf.Max(u.burnDps,p.burn);u.burnUntil=Clock+3;}
+ if(p.poison>0){if(Clock>=u.poisonUntil)u.poisonDps=0;u.poisonDps=Mathf.Max(u.poisonDps,p.poison);u.poisonUntil=Clock+4;}
+ if(p.slow>0){if(Clock>=u.slowUntil)u.slow=0;u.slow=Mathf.Max(u.slow,p.slow);u.slowUntil=Mathf.Max(u.slowUntil,Clock+p.slowSeconds);}
+ if(p.vulnerability>0){if(Clock>=u.vulnerableUntil)u.vulnerability=0;u.vulnerability=Mathf.Max(u.vulnerability,p.vulnerability);u.vulnerableUntil=Clock+4;}}
+ void ResolveTowerShot(TowerShot shot){if(shot.hostile){if(shot.radius>0){foreach(var u in units)if(u.ally&&u.Alive&&HorizontalDistance(u.position,shot.end)<=shot.radius)Affect(u,shot);}else if(shot.target!=null)Affect(shot.target,shot);return;}
+ var p=shot.profile??new TowerProfile();if(p.beam){Vector3 start=shot.start,end=shot.end;start.y=end.y=0;Vector3 delta=end-start;float length=delta.magnitude;Vector3 dir=length>.01f?delta/length:Vector3.forward;var targets=new List<Fighter>();foreach(var u in units){if(u.ally||!u.Alive||u.health.Invulnerable)continue;Vector3 offset=u.position-start;offset.y=0;float along=Vector3.Dot(offset,dir);if(along>=0&&along<=p.range&&(offset-dir*along).magnitude<=u.radius+.3f)targets.Add(u);}targets.Sort((a,b)=>HorizontalDistance(start,a.position).CompareTo(HorizontalDistance(start,b.position)));for(int i=0;i<Mathf.Min(p.pierce,targets.Count);i++)Affect(targets[i],shot);return;}
+ if(shot.radius>0){foreach(var u in units)if(!u.ally&&u.Alive&&HorizontalDistance(u.position,shot.end)<=shot.radius)Affect(u,shot);return;}
+ if(shot.target==null||!shot.target.Alive)return;Affect(shot.target,shot);if(p.chains<=1)return;var hitSet=new HashSet<Fighter>{shot.target};Vector3 last=shot.target.position;for(int i=1;i<p.chains;i++){Fighter next=null;float best=3.2f;foreach(var u in units){if(u.ally||!u.Alive||u.health.Invulnerable||hitSet.Contains(u))continue;float d=HorizontalDistance(last,u.position);if(d<best){best=d;next=u;}}if(next==null)break;hitSet.Add(next);Affect(next,shot);TowerImpact?.Invoke(new TowerShot{kind=shot.kind,start=last,end=next.position,profile=p});last=next.position;}}
+}
+}

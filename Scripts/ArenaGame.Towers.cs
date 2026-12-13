@@ -1,0 +1,39 @@
+using System.Collections.Generic;
+using UnityEngine;
+namespace Catower {
+public sealed partial class ArenaGame {
+ public GameObject arrowTowerPrefab,bombTowerPrefab,arrowProjectilePrefab,bombProjectilePrefab;
+ public Texture2D arrowTowerArt,bombTowerArt;
+ public GameObject royalArrowTowerPrefab,royalBombTowerPrefab,royalArrowProjectilePrefab,royalBombProjectilePrefab;
+ public readonly Dictionary<int,TowerView> enemyTowerViews=new Dictionary<int,TowerView>();
+ public BuildingKind SelectedBuildKind=>selectedBuildKind;BuildingKind selectedBuildKind=BuildingKind.House;
+ public int SelectedTower {get;private set;}=-1;
+ public readonly Dictionary<int,TowerView> towerViews=new Dictionary<int,TowerView>();
+ readonly Dictionary<int,ProjectileView> projectileViews=new Dictionary<int,ProjectileView>();
+ GUIStyle towerButtonText;
+ readonly Dictionary<int,Bounds> towerBounds=new Dictionary<int,Bounds>();LineRenderer towerRangeLine;
+ public int ProjectileViewCount=>projectileViews.Count;
+ static readonly Rect ArrowTowerCard=new Rect(805,844,148,45),BombTowerCard=new Rect(962,844,148,45);
+ GameObject BuildPrefab(BuildingKind kind)=>kind==BuildingKind.House?housePrefab:kind==BuildingKind.ArrowTower?arrowTowerPrefab:kind==BuildingKind.BombTower?bombTowerPrefab:TowerAsset(kind)?.prefab;
+ bool TowerAvailable(BuildingKind kind){if(!CanInteract||!BuildPrefab(kind))return false;for(int i=0;i<slots.Length;i++)if(Model.CanBuild(i,kind))return true;return false;}
+ bool TowerButtonAt(Vector2 point)=>(ArrowTowerCard.Contains(point)&&TowerAvailable(BuildingKind.ArrowTower))||(BombTowerCard.Contains(point)&&TowerAvailable(BuildingKind.BombTower));
+ public bool BeginBuilding(BuildingKind kind){if(kind==BuildingKind.House){if(!buildingAvailable)return false;}else if(!TowerAvailable(kind))return false;SetBuilding(false);SetBuilding(true);selectedBuildKind=kind;SelectedHouse=SelectedTower=-1;return true;}
+ void DrawTowerButtons(){DrawTowerButton(ArrowTowerCard,arrowTowerArt,BuildingKind.ArrowTower,"Flechas");DrawTowerButton(BombTowerCard,bombTowerArt,BuildingKind.BombTower,"Bombas");}
+ void DrawTowerButton(Rect rect,Texture2D art,BuildingKind kind,string label){if(towerButtonText==null)towerButtonText=new GUIStyle(small){fontSize=15,wordWrap=false,padding=new RectOffset(0,0,0,0)};bool available=TowerAvailable(kind);Box(rect,available?new Color(.85f,.73f,.86f):new Color(.8f,.77f,.75f));if(art)GUI.DrawTexture(new Rect(rect.x+3,rect.y+3,39,39),art,ScaleMode.ScaleToFit);Label(new Rect(rect.x+43,rect.y+3,rect.width-44,39),label+"\n"+Model.BuildingCost(kind)+" moedas",towerButtonText);}
+ bool DrawTowerInfo(){var tower=Model.AnyTower(SelectedTower);if(tower==null)return false;Box(new Rect(1170,748,400,140),new Color(.9f,.84f,.92f));Label(new Rect(1184,756,375,30),(tower.hostile?"SLIME / ":"TORRE / ")+(tower.kind==BuildingKind.BombTower?"BOMBAS":"FLECHAS"),normal);string detail=tower.hostile?"Vida: "+Mathf.CeilToInt(tower.body.health.Current)+" / "+tower.body.health.Maximum+" | Destrutivel":"Disparo a cada "+Model.TowerInterval(tower)+" s";Label(new Rect(1184,790,375,90),"Alcance: "+Model.TowerRange(tower)+" m | Dano: "+Model.TowerDamage(tower)+"\n"+detail+"\n"+(tower.hostile?"Defesas do Rei: "+Model.enemyTowers.Count+" / "+settings.royalTowerLimit:tower.kind==BuildingKind.BombTower?"Explosao: raio de "+settings.bombSplashRadius+" m":"Flecha: um alvo por disparo"),small);return true;}
+ void OnTowerImpact(TowerShot shot){if(shot.kind!=BuildingKind.ArrowTower&&shot.kind!=BuildingKind.BombTower){var d=TowerCatalog.Get(shot.kind);BattleFeedback.Pulse(shot.end,d.color,shot.radius>0?Mathf.Min(shot.radius,2):.45f);if(shot.profile!=null&&(shot.profile.beam||shot.profile.chains>1))BattleFeedback.Beam(shot.start,shot.end,d.color);return;}if(shot.kind==BuildingKind.BombTower)BattleFeedback.Pulse(shot.end,new Color(1,.65f,.3f),shot.radius);else BattleFeedback.Pulse(shot.end,new Color(1,.88f,.55f),.25f);}
+ void SyncRoyalTowerViews(){foreach(var tower in Model.enemyTowers){if(!enemyTowerViews.TryGetValue(tower.slot,out var view)){var prefab=tower.kind==BuildingKind.BombTower?royalBombTowerPrefab:royalArrowTowerPrefab;if(!prefab)continue;var g=Instantiate(prefab,Vector3.ProjectOnPlane(slots[tower.slot],Vector3.up),Quaternion.identity);g.name="Defesa do Rei "+(tower.slot+1);view=g.GetComponent<TowerView>();view.Bind(tower);enemyTowerViews[tower.slot]=view;BattleFeedback.Pulse(slots[tower.slot],new Color(.4f,.9f,.7f),1);}view.Sync(Model.Clock);view.SyncUpgrade(upgradeModels);towerBounds[tower.slot]=view.WorldBounds;}
+  var removed=new List<int>();foreach(var pair in enemyTowerViews)if(!Model.enemyTowers.Exists(t=>t.slot==pair.Key)){BattleFeedback.Pulse(pair.Value.transform.position,new Color(.7f,.5f,.9f),1);Destroy(pair.Value.gameObject);towerBounds.Remove(pair.Key);removed.Add(pair.Key);}foreach(int slot in removed)enemyTowerViews.Remove(slot);
+ }
+ void SyncTowerViews(){
+  SyncRoyalTowerViews();
+  foreach(var tower in Model.towers){if(!towerViews.TryGetValue(tower.slot,out var view)){var g=Instantiate(BuildPrefab(tower.kind),Vector3.ProjectOnPlane(slots[tower.slot],Vector3.up),Quaternion.identity);g.name=(tower.kind==BuildingKind.BombTower?"Torre de Bombas ":"Torre de Flechas ")+(tower.slot+1);view=g.GetComponent<TowerView>();view.Bind(tower);towerViews[tower.slot]=view;BattleFeedback.Pulse(slots[tower.slot],gold,.8f);}view.Sync(Model.Clock);view.SyncUpgrade(upgradeModels);towerBounds[tower.slot]=view.WorldBounds;}
+  var removed=new List<int>();foreach(var pair in towerViews)if(Model.Tower(pair.Key)==null){Destroy(pair.Value.gameObject);towerBounds.Remove(pair.Key);removed.Add(pair.Key);}foreach(int removedSlot in removed)towerViews.Remove(removedSlot);
+  foreach(var shot in Model.projectiles){if(!projectileViews.TryGetValue(shot.id,out var view)){var prefab=shot.hostile?(shot.kind==BuildingKind.BombTower?royalBombProjectilePrefab:royalArrowProjectilePrefab):shot.kind==BuildingKind.BombTower?bombProjectilePrefab:arrowProjectilePrefab;var g=Instantiate(prefab);if(!shot.hostile&&shot.kind!=BuildingKind.ArrowTower&&shot.kind!=BuildingKind.BombTower){var color=TowerCatalog.Get(shot.kind).color;var block=new MaterialPropertyBlock();block.SetColor("_BaseColor",color);foreach(var r in g.GetComponentsInChildren<Renderer>())r.SetPropertyBlock(block);}g.name=shot.kind==BuildingKind.BombTower?"Bomba em voo":"Flecha em voo";view=g.GetComponent<ProjectileView>();var battery=shot.hostile?enemyTowerViews:towerViews;Vector3 start=battery.TryGetValue(shot.slot,out var tower)&&tower.Muzzle?tower.Muzzle.position:shot.start;view.Bind(shot,start);projectileViews[shot.id]=view;}view.Sync();}
+  removed.Clear();foreach(var pair in projectileViews)if(!Model.projectiles.Exists(s=>s.id==pair.Key)){Destroy(pair.Value.gameObject);removed.Add(pair.Key);}foreach(int id in removed)projectileViews.Remove(id);
+  bool show=building&&selectedBuildKind!=BuildingKind.House&&hover>=0;var selected=Model.AnyTower(SelectedTower);if(!show&&selected==null){if(towerRangeLine)towerRangeLine.gameObject.SetActive(false);return;}
+  if(!towerRangeLine){var g=new GameObject("Alcance da torre");g.transform.SetParent(transform,false);towerRangeLine=g.AddComponent<LineRenderer>();towerRangeLine.sharedMaterial=feedbackMaterial;towerRangeLine.positionCount=64;towerRangeLine.loop=true;towerRangeLine.useWorldSpace=false;towerRangeLine.startWidth=towerRangeLine.endWidth=.045f;towerRangeLine.startColor=towerRangeLine.endColor=new Color(.8f,.65f,1,.6f);}
+  int slot=show?hover:selected.slot;var kind=show?selectedBuildKind:selected.kind;towerRangeLine.gameObject.SetActive(true);towerRangeLine.transform.position=slots[slot]+Vector3.up*.13f;float radius=show?Model.TowerRange(kind):Model.TowerRange(selected);for(int i=0;i<64;i++){float a=i*Mathf.PI*2/64;towerRangeLine.SetPosition(i,new Vector3(Mathf.Cos(a),0,Mathf.Sin(a))*radius);}
+ }
+}
+}
